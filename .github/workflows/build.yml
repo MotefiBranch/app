@@ -87,6 +87,11 @@ jobs:
           path: theos
           submodules: recursive
 
+      - name: Disable Clang Modules in Theos for Xcode 16.4 + iOS 26.5 SDK
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          find theos/makefiles -type f -name "*.mk" -exec sed -i '' 's/-fmodules/-fno-modules/g; s/-fcxx-modules//g' {} +
+
       - name: Install cyan
         if: inputs.deploy_format == 'sideloaded' || inputs.deploy_format == 'trollstore'
         run: pip install https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip

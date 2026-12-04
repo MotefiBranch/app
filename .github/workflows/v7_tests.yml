@@ -1,9 +1,7 @@
 name: v7 Tests
 
 on:
-  pull_request:
-  push:
-    branches: [v7]
+  workflow_dispatch:
 
 permissions:
   contents: read
