@@ -8,6 +8,9 @@
 static NSString* const kWebLoginUserAgent =
     @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36";
 
+static NSString* const kWebLoginBearer =
+    @"Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
+
 // uid comes from the same site's native cookie snapshot.
 static NSString* const kWebLoginScannerJS =
     @"const validHandle = value => typeof value === 'string' && /^[a-zA-Z0-9_]{1,15}$/.test(value);"
@@ -38,10 +41,33 @@ static NSString* const kWebLoginScannerJS =
      "    }"
      "  }"
      "}"
-     "if (!allowLegacyProfile) return null;"
-     "const profile = document.querySelector('a[data-testid=\"AppTabBar_Profile_Link\"]');"
-     "const handle = /^\\/([a-zA-Z0-9_]{1,15})\\/?$/.exec(profile?.getAttribute('href') ?? '')?.[1];"
-     "return handle ?? null;";
+     "if (allowLegacyProfile) {"
+     "  const profile = document.querySelector('a[data-testid=\"AppTabBar_Profile_Link\"]');"
+     "  const handle = /^\\/([a-zA-Z0-9_]{1,15})\\/?$/.exec(profile?.getAttribute('href') ?? '')?.[1];"
+     "  if (validHandle(handle)) return handle;"
+     "  const avatar = document.querySelector('[data-testid^=\"UserAvatar-Container-\"]');"
+     "  const avatarTestId = avatar?.getAttribute('data-testid') ?? '';"
+     "  const avatarHandle = avatarTestId.startsWith('UserAvatar-Container-') ? avatarTestId.slice(21) : null;"
+     "  if (validHandle(avatarHandle)) return avatarHandle;"
+     "}"
+     "if (ct0 && bearer) {"
+     "  const headers = {"
+     "    authorization: bearer,"
+     "    'x-csrf-token': ct0,"
+     "    'x-twitter-active-user': 'yes',"
+     "    'x-twitter-auth-type': 'OAuth2Session'"
+     "  };"
+     "  for (const path of ['/i/api/1.1/account/settings.json', '/i/api/1.1/users/show.json?user_id=' + encodeURIComponent(uid)]) {"
+     "    try {"
+     "      const res = await fetch(path, { credentials: 'include', headers });"
+     "      if (res.ok) {"
+     "        const json = await res.json();"
+     "        if (validHandle(json?.screen_name)) return json.screen_name;"
+     "      }"
+     "    } catch (_) {}"
+     "  }"
+     "}"
+     "return null;";
 
 static NSString* loginSiteForHost(NSString* host) {
     NSString* domain = host.lowercaseString;
@@ -83,6 +109,24 @@ static NSString* userIDFromTwid(NSString* twid) {
     NSString* userID = [decoded substringFromIndex:2];
     NSCharacterSet* digits = [NSCharacterSet characterSetWithCharactersInString:@"0123456789"];
     return [userID rangeOfCharacterFromSet:digits.invertedSet].location == NSNotFound ? userID : nil;
+}
+
+static NSString* sanitizeWebLoginHandle(NSString* value) {
+    if (![value isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    NSString* trimmed = [value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([trimmed hasPrefix:@"@"]) {
+        trimmed = [trimmed substringFromIndex:1];
+    }
+    if (trimmed.length < 1 || trimmed.length > 15) {
+        return nil;
+    }
+    NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"];
+    if ([trimmed rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) {
+        return nil;
+    }
+    return trimmed;
 }
 
 static id performShared(id target, SEL selector) {
@@ -239,17 +283,31 @@ static id accountWithUsernameAndUserID(Class accountClass, NSString* username,
                                                           action:@selector(cancelTapped)];
     }
 
+    self.edgesForExtendedLayout = UIRectEdgeNone;
+    if (@available(iOS 13.0, *)) {
+        UINavigationBarAppearance* appearance = [[UINavigationBarAppearance alloc] init];
+        [appearance configureWithDefaultBackground];
+        self.navigationItem.standardAppearance = appearance;
+        self.navigationItem.scrollEdgeAppearance = appearance;
+    }
+
     WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
     // Make sure the webview is always logged out, otherwise it'll duplicate the existing session
     cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
-    self.webView = [[WKWebView alloc] initWithFrame:self.view.bounds configuration:cfg];
+    self.webView = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];
+    self.webView.translatesAutoresizingMaskIntoConstraints = NO;
     self.webView.navigationDelegate = self;
     self.webView.customUserAgent = kWebLoginUserAgent;
     if (@available(iOS 16.4, *)) {
         self.webView.inspectable = YES;
     }
-    self.webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:self.webView];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.webView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [self.webView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [self.webView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.webView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+    ]];
 
     NSURL* url = [NSURL URLWithString:@"https://x.com/login"];
     [self.webView loadRequest:[NSURLRequest requestWithURL:url]];
@@ -380,6 +438,8 @@ static id accountWithUsernameAndUserID(Class accountClass, NSString* username,
             [webView callAsyncJavaScript:kWebLoginScannerJS
                 arguments:@{
                     @"uid": userID,
+                    @"ct0": ct0,
+                    @"bearer": kWebLoginBearer,
                     @"allowLegacyProfile": @([site isEqualToString:pageSite]),
                 }
                 inFrame:nil
@@ -390,27 +450,169 @@ static id accountWithUsernameAndUserID(Class accountClass, NSString* username,
                         [self completeSessionCheckWithMessageKey:@"WEB_LOGIN_SESSION_NOT_READY_MESSAGE"];
                         return;
                     }
-                    NSString* username = [result isKindOfClass:[NSString class]] ? result : nil;
+                    NSString* username = sanitizeWebLoginHandle([result isKindOfClass:[NSString class]] ? result : nil);
                     id existing = [self existingAccountForUserID:userID.longLongValue];
-                    if (!username.length && (!existing || ![site isEqualToString:pageSite])) {
-                        // A new native account needs the real handle. Recheck after hydration.
-                        [self completeSessionCheckWithMessageKey:@"WEB_LOGIN_ACCOUNT_NOT_READY_MESSAGE"];
+                    if (username.length || (existing && [site isEqualToString:pageSite])) {
+                        [self syncCookies:cookies forSite:site];
+                        [self finishWithUserID:userID
+                                      username:username
+                                     authToken:authToken
+                                           ct0:ct0
+                                          twid:twid
+                                     authMulti:values[@"auth_multi"]
+                               existingAccount:existing];
                         return;
                     }
 
-                    [self syncCookies:cookies forSite:site];
-                    [self finishWithUserID:userID
-                                  username:username
-                                 authToken:authToken
-                                       ct0:ct0
-                                      twid:twid
-                                 authMulti:values[@"auth_multi"]
-                           existingAccount:existing];
+                    BOOL isManual = self.manualSessionCheckInFlight;
+                    [self fetchUsernameFromAPIWithAuthToken:authToken
+                                                        ct0:ct0
+                                                     userID:userID
+                                                       site:site
+                                                 completion:^(NSString* apiUsername) {
+                        if (self.finished || !self.observedCookieStore || !self.view.window) {
+                            [self completeSessionCheckWithMessageKey:nil];
+                            return;
+                        }
+                        if (apiUsername.length) {
+                            [self syncCookies:cookies forSite:site];
+                            [self finishWithUserID:userID
+                                          username:apiUsername
+                                         authToken:authToken
+                                               ct0:ct0
+                                              twid:twid
+                                         authMulti:values[@"auth_multi"]
+                                   existingAccount:existing];
+                            return;
+                        }
+                        if (isManual) {
+                            [self promptHandleAndFinishWithCookies:cookies
+                                                              site:site
+                                                            userID:userID
+                                                         authToken:authToken
+                                                               ct0:ct0
+                                                              twid:twid
+                                                         authMulti:values[@"auth_multi"]
+                                                   existingAccount:existing];
+                            return;
+                        }
+                        // A new native account needs the real handle. Recheck after hydration.
+                        [self completeSessionCheckWithMessageKey:@"WEB_LOGIN_ACCOUNT_NOT_READY_MESSAGE"];
+                    }];
                 }];
             return;
         }
         [self completeSessionCheckWithMessageKey:@"WEB_LOGIN_SESSION_NOT_READY_MESSAGE"];
     }];
+}
+
+- (void)fetchUsernameFromAPIWithAuthToken:(NSString*)authToken
+                                      ct0:(NSString*)ct0
+                                   userID:(NSString*)userID
+                                     site:(NSString*)site
+                               completion:(void (^)(NSString* username))completion {
+    NSArray<NSString*>* urls = @[
+        [NSString stringWithFormat:@"https://%@/i/api/1.1/account/settings.json", site],
+        [NSString stringWithFormat:@"https://%@/i/api/1.1/users/show.json?user_id=%@", site, userID],
+    ];
+    [self fetchUsernameAtURLIndex:0
+                             urls:urls
+                        authToken:authToken
+                              ct0:ct0
+                           userID:userID
+                       completion:completion];
+}
+
+- (void)fetchUsernameAtURLIndex:(NSUInteger)index
+                           urls:(NSArray<NSString*>*)urls
+                      authToken:(NSString*)authToken
+                            ct0:(NSString*)ct0
+                         userID:(NSString*)userID
+                     completion:(void (^)(NSString* username))completion {
+    if (index >= urls.count) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(nil);
+        });
+        return;
+    }
+    NSURL* url = [NSURL URLWithString:urls[index]];
+    if (!url) {
+        [self fetchUsernameAtURLIndex:index + 1 urls:urls authToken:authToken ct0:ct0 userID:userID completion:completion];
+        return;
+    }
+    NSMutableURLRequest* req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPShouldHandleCookies = NO;
+    req.timeoutInterval = 8.0;
+    [req setValue:kWebLoginUserAgent forHTTPHeaderField:@"User-Agent"];
+    [req setValue:kWebLoginBearer forHTTPHeaderField:@"authorization"];
+    [req setValue:ct0 forHTTPHeaderField:@"x-csrf-token"];
+    [req setValue:@"yes" forHTTPHeaderField:@"x-twitter-active-user"];
+    [req setValue:@"OAuth2Session" forHTTPHeaderField:@"x-twitter-auth-type"];
+    [req setValue:[NSString stringWithFormat:@"auth_token=%@; ct0=%@; twid=u%%3D%@", authToken, ct0, userID]
+        forHTTPHeaderField:@"Cookie"];
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req
+                                     completionHandler:^(NSData* data, NSURLResponse* response, NSError* error) {
+        NSHTTPURLResponse* http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse*)response : nil;
+        if (!error && http.statusCode >= 200 && http.statusCode < 300 && data.length) {
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                NSString* handle = sanitizeWebLoginHandle(obj[@"screen_name"]);
+                if (handle.length) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (completion) completion(handle);
+                    });
+                    return;
+                }
+            }
+        }
+        [self fetchUsernameAtURLIndex:index + 1 urls:urls authToken:authToken ct0:ct0 userID:userID completion:completion];
+    }] resume];
+}
+
+- (void)promptHandleAndFinishWithCookies:(NSArray<NSHTTPCookie*>*)cookies
+                                    site:(NSString*)site
+                                  userID:(NSString*)userID
+                               authToken:(NSString*)authToken
+                                     ct0:(NSString*)ct0
+                                    twid:(NSString*)twid
+                               authMulti:(NSString*)authMulti
+                         existingAccount:(id)existingAccount {
+    [self completeSessionCheckWithMessageKey:nil];
+    if (self.finished || !self.view.window || self.presentedViewController) {
+        return;
+    }
+    UIAlertController* alert = [UIAlertController
+        alertControllerWithTitle:webLoginLocalizedString(@"LOG_IN_TITLE")
+                         message:@"Enter your X/Twitter @username (without @) to complete handoff:"
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField* textField) {
+        textField.placeholder = @"username";
+        textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        textField.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    __weak UIAlertController* weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:webLoginLocalizedString(@"OK_ACTION_LABEL")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(__unused UIAlertAction* action) {
+        UIAlertController* strongAlert = weakAlert;
+        NSString* entered = sanitizeWebLoginHandle(strongAlert.textFields.firstObject.text);
+        if (!entered.length) {
+            return;
+        }
+        [self syncCookies:cookies forSite:site];
+        [self finishWithUserID:userID
+                      username:entered
+                     authToken:authToken
+                           ct0:ct0
+                          twid:twid
+                     authMulti:authMulti
+               existingAccount:existingAccount];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 // Share the selected site's cookies with the app's NSURLSession stack.
