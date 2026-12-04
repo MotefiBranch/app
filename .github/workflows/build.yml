@@ -79,6 +79,13 @@ jobs:
         run: |
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
 
+      - name: Select Xcode 26.3 on macos-15-intel
+        run: |
+          if [ -d /Applications/Xcode_26.3.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.3.app
+          fi
+          xcodebuild -version
+
       - name: Download Theos
         uses: actions/checkout@v6
         with:
@@ -86,11 +93,6 @@ jobs:
           ref: master
           path: theos
           submodules: recursive
-
-      - name: Disable Clang Modules in Theos for Xcode 16.4 + iOS 26.5 SDK
-        run: |
-          ls -d /Applications/Xcode*.app || true
-          find theos/makefiles -type f -name "*.mk" -exec sed -i '' 's/-fmodules/-fno-modules/g; s/-fcxx-modules//g' {} +
 
       - name: Install cyan
         if: inputs.deploy_format == 'sideloaded' || inputs.deploy_format == 'trollstore'
@@ -125,6 +127,13 @@ jobs:
           done
         env:
           THEOS: ${{ github.workspace }}/theos
+
+      - name: Verify Clang Modules with iOS 26.5 SDK
+        run: |
+          if ! xcrun clang -x objective-c -fmodules -isysroot theos/sdks/iPhoneOS26.5.sdk -target arm64-apple-ios15.0 -fsyntax-only - <<< '@import UIKit;'; then
+            echo "Clang modules failed on this Xcode/SDK pair; disabling -fmodules in Theos"
+            find theos/makefiles -type f -name "*.mk" -exec sed -i '' 's/-fmodules/-fno-modules/g; s/-fcxx-modules//g' {} +
+          fi
 
       - name: Get Tweak Info
         id: tweak_info
