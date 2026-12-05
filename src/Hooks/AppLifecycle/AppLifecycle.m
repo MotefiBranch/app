@@ -240,12 +240,21 @@ NSURL* BHTHandleAccountDeepLinkURL(NSURL* url, BOOL* didChangeAccount) {
     return comps.URL;
 }
 
+@interface NSObject (BHTAppDelegateURLOpening)
+- (BOOL)openURL:(NSURL*)url options:(NSDictionary*)options;
+@end
+
 void BHTOpenCleanDeepLinkURL(NSURL* cleanURL, double delaySeconds) {
     if (!cleanURL) {
         return;
     }
     int64_t delta = (int64_t)(MAX(delaySeconds, 0.01) * NSEC_PER_SEC);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delta), dispatch_get_main_queue(), ^{
+        id delegate = [UIApplication sharedApplication].delegate;
+        if ([delegate respondsToSelector:@selector(openURL:options:)]) {
+            [delegate openURL:cleanURL options:@{}];
+            return;
+        }
         [[UIApplication sharedApplication] openURL:cleanURL options:@{} completionHandler:nil];
     });
 }

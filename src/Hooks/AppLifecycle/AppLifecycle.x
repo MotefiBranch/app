@@ -74,13 +74,24 @@
         [padlockController pauseAuthentication];
 }
 
+- (_Bool)openURL:(__unsafe_unretained NSURL*)url
+        options:(__unsafe_unretained id)options {
+    BOOL didSwitch = NO;
+    NSURL* cleanURL = BHTHandleAccountDeepLinkURL(url, &didSwitch);
+    if (cleanURL) {
+        BHTOpenCleanDeepLinkURL(cleanURL, didSwitch ? 0.35 : 0.05);
+        return YES;
+    }
+    return %orig;
+}
+
 - (_Bool)application:(__unsafe_unretained UIApplication*)application
             openURL:(__unsafe_unretained NSURL*)url
             options:(__unsafe_unretained id)options {
     BOOL didSwitch = NO;
     NSURL* cleanURL = BHTHandleAccountDeepLinkURL(url, &didSwitch);
     if (cleanURL) {
-        BHTOpenCleanDeepLinkURL(cleanURL, didSwitch ? 0.25 : 0.05);
+        BHTOpenCleanDeepLinkURL(cleanURL, didSwitch ? 0.35 : 0.05);
         return YES;
     }
     return %orig;
@@ -103,11 +114,22 @@ static void BHDScheduleColdLaunchAccountDeepLink(NSURL* rawURL, NSInteger attemp
     id accounts = (shared && [shared respondsToSelector:@selector(accounts)])
                       ? ((id (*)(id, SEL))objc_msgSend)(shared, @selector(accounts))
                       : nil;
-    if (host && [accounts isKindOfClass:[NSArray class]] && [(NSArray*)accounts count] > 0) {
+    id currentAcct = (host && [host respondsToSelector:@selector(currentAccount)])
+                         ? ((id (*)(id, SEL))objc_msgSend)(host, @selector(currentAccount))
+                         : nil;
+    id currentVC = (host && [host respondsToSelector:@selector(currentViewController)])
+                       ? ((id (*)(id, SEL))objc_msgSend)(host, @selector(currentViewController))
+                       : nil;
+    Class launchCls = objc_getClass("T1LaunchViewController");
+    BOOL splashStillUp = (launchCls && currentVC && [currentVC isKindOfClass:launchCls]);
+    if (host && [accounts isKindOfClass:[NSArray class]] && [(NSArray*)accounts count] > 0 && currentAcct && !splashStillUp) {
+        if ([host respondsToSelector:@selector(setPendingBootImmediateURLEvent:)]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(host, @selector(setPendingBootImmediateURLEvent:), nil);
+        }
         BOOL didSwitch = NO;
         NSURL* cleanURL = BHTHandleAccountDeepLinkURL(rawURL, &didSwitch);
         if (cleanURL) {
-            BHTOpenCleanDeepLinkURL(cleanURL, didSwitch ? 0.35 : 0.1);
+            BHTOpenCleanDeepLinkURL(cleanURL, didSwitch ? 0.50 : 0.15);
         }
         return;
     }
@@ -147,7 +169,7 @@ static void BHDScheduleColdLaunchAccountDeepLink(NSURL* rawURL, NSInteger attemp
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
                            for (NSURL* rawURL in pendingAccountURLs) {
-                               BHDScheduleColdLaunchAccountDeepLink(rawURL, 12);
+                               BHDScheduleColdLaunchAccountDeepLink(rawURL, 24);
                            }
                        });
     }
@@ -178,7 +200,7 @@ static void BHDScheduleColdLaunchAccountDeepLink(NSURL* rawURL, NSInteger attemp
                 %orig(scene, passthrough);
             }
             for (NSURL* cleanURL in cleanURLs) {
-                BHTOpenCleanDeepLinkURL(cleanURL, anySwitched ? 0.25 : 0.05);
+                BHTOpenCleanDeepLinkURL(cleanURL, anySwitched ? 0.35 : 0.05);
             }
             return;
         }
