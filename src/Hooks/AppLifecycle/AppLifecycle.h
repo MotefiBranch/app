@@ -9,3 +9,6 @@ void removePadlockOverlay(void);
 NSString* testAlertVersion(void);
 void scheduleTestAlertIfNeeded(void);
 void stripLaunchRevealMask(UIView* view);
+BOOL BHTSwitchToAccountMatchingUsername(NSString* username, BOOL* didChangeAccount);
+NSURL* BHTHandleAccountDeepLinkURL(NSURL* url, BOOL* didChangeAccount);
+void BHTOpenCleanDeepLinkURL(NSURL* cleanURL, double delaySeconds);

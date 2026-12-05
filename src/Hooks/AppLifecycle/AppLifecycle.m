@@ -125,3 +125,127 @@ void scheduleTestAlertIfNeeded(void) {
                                                        }];
                    });
 }
+
+static NSString* BHTNormalizeAccountHandle(NSString* username) {
+    if (![username isKindOfClass:[NSString class]]) {
+        return @"";
+    }
+    NSString* trimmed = [username stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    while ([trimmed hasPrefix:@"@"]) {
+        trimmed = [trimmed substringFromIndex:1];
+    }
+    return trimmed;
+}
+
+BOOL BHTSwitchToAccountMatchingUsername(NSString* username, BOOL* didChangeAccount) {
+    if (didChangeAccount) {
+        *didChangeAccount = NO;
+    }
+    NSString* target = BHTNormalizeAccountHandle(username);
+    if (target.length == 0) {
+        return NO;
+    }
+
+    Class twitterCls = objc_getClass("TFNTwitter");
+    if (!twitterCls || ![twitterCls respondsToSelector:@selector(sharedTwitter)]) {
+        return NO;
+    }
+    id shared = ((id (*)(id, SEL))objc_msgSend)(twitterCls, @selector(sharedTwitter));
+    if (!shared || ![shared respondsToSelector:@selector(accounts)]) {
+        return NO;
+    }
+    id accounts = ((id (*)(id, SEL))objc_msgSend)(shared, @selector(accounts));
+    if (![accounts isKindOfClass:[NSArray class]]) {
+        return NO;
+    }
+
+    id matched = nil;
+    for (id acct in (NSArray*)accounts) {
+        if ([acct respondsToSelector:@selector(username)]) {
+            NSString* acctName = BHTNormalizeAccountHandle(((id (*)(id, SEL))objc_msgSend)(acct, @selector(username)));
+            if (acctName.length > 0 && [acctName caseInsensitiveCompare:target] == NSOrderedSame) {
+                matched = acct;
+                break;
+            }
+        }
+    }
+    if (!matched) {
+        return NO;
+    }
+
+    Class hostCls = objc_getClass("T1HostViewController");
+    if (!hostCls || ![hostCls respondsToSelector:@selector(sharedHostViewController)]) {
+        return NO;
+    }
+    id host = ((id (*)(id, SEL))objc_msgSend)(hostCls, @selector(sharedHostViewController));
+    if (!host || ![host respondsToSelector:@selector(viewAccount:animated:)]) {
+        return NO;
+    }
+
+    if ([host respondsToSelector:@selector(currentAccount)]) {
+        id current = ((id (*)(id, SEL))objc_msgSend)(host, @selector(currentAccount));
+        if (current == matched) {
+            return YES;
+        }
+        if (current && [current respondsToSelector:@selector(username)]) {
+            NSString* currName = BHTNormalizeAccountHandle(((id (*)(id, SEL))objc_msgSend)(current, @selector(username)));
+            if (currName.length > 0 && [currName caseInsensitiveCompare:target] == NSOrderedSame) {
+                return YES;
+            }
+        }
+    }
+
+    @try {
+        ((void (*)(id, SEL, id, BOOL))objc_msgSend)(host, @selector(viewAccount:animated:), matched, NO);
+        if (didChangeAccount) {
+            *didChangeAccount = YES;
+        }
+        return YES;
+    } @catch (__unused NSException* exception) {
+        return NO;
+    }
+}
+
+NSURL* BHTHandleAccountDeepLinkURL(NSURL* url, BOOL* didChangeAccount) {
+    if (didChangeAccount) {
+        *didChangeAccount = NO;
+    }
+    if (![url isKindOfClass:[NSURL class]] || url.query.length == 0) {
+        return nil;
+    }
+
+    NSURLComponents* comps = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    if (!comps || comps.queryItems.count == 0) {
+        return nil;
+    }
+
+    NSString* targetAccount = nil;
+    NSMutableArray<NSURLQueryItem*>* remaining = [NSMutableArray arrayWithCapacity:comps.queryItems.count];
+    for (NSURLQueryItem* item in comps.queryItems) {
+        if ([item.name caseInsensitiveCompare:@"account"] == NSOrderedSame) {
+            if (targetAccount.length == 0 && item.value.length > 0) {
+                targetAccount = item.value;
+            }
+        } else {
+            [remaining addObject:item];
+        }
+    }
+
+    if (targetAccount.length == 0) {
+        return nil;
+    }
+
+    BHTSwitchToAccountMatchingUsername(targetAccount, didChangeAccount);
+    comps.queryItems = remaining.count > 0 ? remaining : nil;
+    return comps.URL;
+}
+
+void BHTOpenCleanDeepLinkURL(NSURL* cleanURL, double delaySeconds) {
+    if (!cleanURL) {
+        return;
+    }
+    int64_t delta = (int64_t)(MAX(delaySeconds, 0.01) * NSEC_PER_SEC);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delta), dispatch_get_main_queue(), ^{
+        [[UIApplication sharedApplication] openURL:cleanURL options:@{} completionHandler:nil];
+    });
+}
